@@ -1,5 +1,5 @@
 '''
-Timetamps Module. 
+Timestamps Module. 
 --------------------------------
 
 Description: Module for handling timestamp-related functionalities in the context of device data collection and processing.
@@ -10,7 +10,7 @@ Contents:
 
 - collect_timestamps_dict: Function to collect and process timestamps from a dictionary of device dataframes.
 
-- collect_timestamps_nested_dict: Function to collect and process timestamps from a nested dictionary of device dataframes.
+- collect_timestamps_nested: Function to collect and process timestamps from a nested dictionary of device dataframes.
 
 '''
 
@@ -49,7 +49,7 @@ from data_conduit.core.utils import (
 def _find_column(columns, name):
     """Return the actual column name matching `name` (case-insensitive), or None."""
     for col in columns:
-        if col.lower() == name.lower():
+        if isinstance(col, str) and col.lower() == name.lower():
             return col
     return None
 
@@ -120,7 +120,7 @@ def collect_timestamps(df: pd.DataFrame | xr.DataArray | None = None,
         
         index_name = df.index.name
         
-        if index_name is not None and index_name.lower() == timestamp_name.lower():
+        if isinstance(index_name, str) and index_name.lower() == timestamp_name.lower():
             return df.index.to_series()
         else:
             raise ValueError(
@@ -139,12 +139,17 @@ def collect_timestamps(df: pd.DataFrame | xr.DataArray | None = None,
                                 '''
                                 )
             return df[actual_col]
+        else:
+            raise ValueError(
+                            f'''Error in function collect_timestamps: Could not find a column named "{timestamp_name}" 
+                            (case-insensitive) in the DataFrame.'''
+                            )
     
 
     if time_location is None:
 
         # Check index first
-        if df.index.name is not None and df.index.name.lower() == timestamp_name.lower():
+        if isinstance(df.index.name, str) and df.index.name.lower() == timestamp_name.lower():
             return df.index.to_series()
         
         # Check Columns
@@ -184,8 +189,8 @@ def collect_timestamps_dict(dfs: dict[str, pd.DataFrame | xr.DataArray],
                             timestamp_name: str | None = None,
                             time_location: str | None = None,
                             verbose: bool = True,
-                            return_type: str = 'list',  # 'dict' or 'list'
-                            ) -> dict[str, pd.Series] | list[pd.Series]:
+                            return_type: str = 'list',  # 'dict', 'list', or 'both'
+                            ) -> dict[str, pd.Series] | list[Any] | tuple[dict[str, pd.Series], list[Any]]:
     """
     Extract timestamps from each DataFrame in a dictionary.
 
@@ -199,7 +204,7 @@ def collect_timestamps_dict(dfs: dict[str, pd.DataFrame | xr.DataArray],
         return_type (str, optional): 
             If 'list', returns a sorted list of all timestamps. 
             If 'dict', returns a dictionary of timestamps per DataFrame. Default is 'list'. 
-            If 'both', returns two outputs: a sorted list of all timestamps and a dictionary of timestamps per DataFrame.
+            If 'both', returns two outputs: a dictionary of timestamps per DataFrame and a sorted list of all timestamps.
 
     Returns:
         list of all timestamps from each DataFrame in the dictionary, sorted in ascending order.
@@ -227,7 +232,7 @@ def collect_timestamps_dict(dfs: dict[str, pd.DataFrame | xr.DataArray],
         ts = collect_timestamps(
             df=df,
             timestamp_name=timestamp_name,
-            time_location=time_location if time_location is not None else None,
+            time_location=time_location,
             verbose=verbose,
         )
         if ts is not None:
@@ -265,10 +270,11 @@ def collect_timestamps_nested(dfs_dict: dict[str, Any],
                               return_type: str = 'list',
                               separator: str = ':',
                               verbose: bool = False,
+                              *,
+                              timestamp_name: str | None = None,
+                              time_location: str | None = None,
                               **kwargs,                 # l0_selector, l1_selector, l2_selector, etc. for future extensibility
-                              ) -> (  # TODO: Refine return type hint to be more specific about the nested structure
-        dict[str, pd.Series] | list[pd.Series] | tuple[dict[str, pd.Series], list[pd.Series]]
-):
+                              ) -> dict[str, pd.Series] | list[Any] | tuple[dict[str, pd.Series], list[Any]]:
     '''
     Collect timestamps from an arbitrarily nested dictionary of DataFrames/DataArrays.
     
@@ -303,12 +309,13 @@ def collect_timestamps_nested(dfs_dict: dict[str, Any],
         - If 'both': A tuple containing both the dictionary and the sorted list of timestamps.
     '''
     #=== i| Checks
+    return_type = return_type.lower()
+    if return_type not in ('list', 'dict', 'both'):
+        raise ValueError("return_type must be one of 'list', 'dict', or 'both'.")
     if not isinstance(dfs_dict, dict) or not dfs_dict:
         if verbose:
             print("Warning: Input is not a valid non-empty dictionary.")
         return [] if return_type == 'list' else ({} if return_type == 'dict' else ({}, []))
-    if return_type not in ('list', 'dict', 'both'):
-        raise ValueError("return_type must be one of 'list', 'dict', or 'both'.")
     
     # Parse selectors without wrapping callables in a list, so predicates remain callable.
     level_selectors = _parse_selectors(kwargs)
@@ -334,84 +341,13 @@ def collect_timestamps_nested(dfs_dict: dict[str, Any],
             print("Warning: No DataFrames collected from the nested structure.")
         return [] if return_type == 'list' else ({} if return_type == 'dict' else ({}, []))
     
-    #=== iii| Collect timestamps from the flattened dictionary
-    return collect_timestamps_dict(dfs=flat_dict, return_type=return_type, verbose=verbose)
+    #=== iv| Collect timestamps from the flattened dictionary
+    return collect_timestamps_dict(
+        dfs=flat_dict,
+        timestamp_name=timestamp_name,
+        time_location=time_location,
+        return_type=return_type,
+        verbose=verbose,
+    )
 
 ################################################################################
-
-
-
-
-
-
-
-# ################################################################################
-# # 3. Domain-Specific Wrapper
-# ################################################################################
-
-# def collect_timestamps_nested_dict(dfs_dict: dict[str, dict[str, pd.DataFrame | xr.DataArray]],
-#                                    data_key: str | None = None,
-#                                    devices: list[str] | None = None,
-#                                    peripheral_registerIDs: dict[str, dict[str, str]] | None = None,
-#                                    return_type: str = 'list',
-#                                    verbose: bool = True) -> dict[str, pd.Series] | list[pd.Series] | tuple[dict[str, pd.Series], list[pd.Series]]:
-#     '''
-#     Domain-specific wrapper that filters devices and registers based on peripheral_registerIDs,
-#     then uses the generic timestamp collector.
-#     '''
-#     if not isinstance(dfs_dict, dict) or not dfs_dict:
-#         if verbose:
-#             print("Warning: dfs_dict is not a valid non-empty dictionary.")
-#         return [] if return_type == 'list' else ({} if return_type == 'dict' else ({}, []))
-
-#     target_devices = devices if devices is not None else list(dfs_dict.keys())
-#     filtered_dfs = {}
-
-#     if peripheral_registerIDs is not None and data_key is not None:
-#         reg_map = peripheral_registerIDs.get(data_key, {})
-#         needed_registers = sorted(set(reg_map.values()))
-
-#         for device in target_devices:
-#             if device not in dfs_dict:
-#                 if verbose: 
-#                     print(f"Warning: Device {device} not found in dfs_dict; skipping.")
-#                 continue
-
-#             dev_regs = dfs_dict[device]
-#             for reg in needed_registers:
-#                 if reg not in dev_regs:
-#                     if verbose: 
-#                         print(f"Warning: Device {device} missing register {reg}; skipping.")
-#                     continue
-
-#                 # Filter columns based on localIDs
-#                 localIDs_for_reg = [lid for lid, r in reg_map.items() if r == reg and lid in dev_regs[reg].columns]
-#                 if not localIDs_for_reg:
-#                     if verbose: 
-#                         print(f"Warning: Device {device} register {reg} has no expected localIDs present; skipping.")
-#                     continue
-
-#                 # Build the filtered nested structure
-#                 if device not in filtered_dfs:
-#                     filtered_dfs[device] = {}
-#                 filtered_dfs[device][reg] = dev_regs[reg][localIDs_for_reg]
-
-#     elif peripheral_registerIDs is None and data_key is None:
-#         for device in target_devices:
-#             if device not in dfs_dict:
-#                 if verbose: 
-#                     print(f"Warning: Device {device} not found in dfs_dict; skipping.")
-#                 continue
-#             filtered_dfs[device] = dfs_dict[device]
-            
-#     else:
-#         raise ValueError("peripheral_registerIDs and data_key must be provided together, or both left as None.")
-
-#     # Hand off the cleanly filtered nested dictionary to the generic function
-#     return collect_timestamps_nested(
-#         dfs_dict=filtered_dfs,
-#         return_type=return_type,
-#         separator=':',
-#         verbose=verbose
-#    )
-

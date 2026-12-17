@@ -67,23 +67,28 @@ def collect_folders(
     list[Path]
         A list of Path objects representing the collected folders.
     """
+
+    
     base_path = Path(base_path).resolve()
+    
     if not base_path.exists():
         raise FileNotFoundError(
             f"The specified base path does not exist: {base_path}"
         )
+        
     if not base_path.is_dir():
         raise NotADirectoryError(
             f"The specified base path is not a directory: {base_path}"
         )
 
-    pattern = f"{folder_prefix}*" if folder_prefix is not None else "*"
-    folders = sorted(
+    pattern = f"{folder_prefix}*" if folder_prefix is not None else "*"         # Build glob pattern for folder prefix
+    
+    folders = sorted(                                                           # Sorts collected folders by name
         [f for f in base_path.glob(pattern) if f.is_dir()],
         key=lambda p: p.name,
     )
     if not folders:
-        raise FileNotFoundError(
+        raise FileNotFoundError(                                                # Catch case where no matching subfolders are found
             f"No subfolders found in {base_path}"
             + (f" matching prefix '{folder_prefix}'" if folder_prefix else "")
         )
@@ -169,13 +174,14 @@ def collect_dfs(
         raise NotADirectoryError(
             f"The specified base path is not a directory: {base_path}"
         )
-    if readers is None:
+    if readers is None:                                                         # Initialise readers dict if not provided
         readers = {}
     if reader_kwargs is None:
-        reader_kwargs = {}
-    
-    level_selectors = _parse_selectors(kwargs)
-    valid_extensions = set(readers.keys()) if readers else None
+        reader_kwargs = {}                                                      # Initialise reader_kwargs dict if not provided                                           
+
+
+    level_selectors = _parse_selectors(kwargs)                                  # Map l{n}_selector kwargs to {depth: selector}
+    valid_extensions = set(readers.keys()) if readers else None                 # None keeps all files as Paths; otherwise filter to reader extensions
 
     #=== ii| Walk Directory Tree and Read Files.
 
@@ -274,8 +280,9 @@ def collect_file_paths(
     >>> collect_file_paths('experiment', '*.csv', depth=0)
     {}  # No csv files directly in experiment/
     '''
-    base_path = Path(base_path)
-    if not base_path.is_dir():
+
+    base_path = Path(base_path)                                                 # Convert base_path to a Path object
+    if not base_path.is_dir():                                                  # Raise error if base_path is not a directory                            
         raise NotADirectoryError(
             f"The specified base path is not a directory: {base_path}"
         )
@@ -283,13 +290,13 @@ def collect_file_paths(
     result = {}
 
     #=== Collect matching files at this level
-    for item in sorted(base_path.iterdir(), key=lambda p: p.name):
-        if item.is_file() and item.match(file_pattern):
-            result[item.stem] = item
+    for item in sorted(base_path.iterdir(), key=lambda p: p.name):              # Iterate over items in the current directory
+        if item.is_file() and item.match(file_pattern):                           # Check if item is a file and matches the pattern
+            result[item.stem] = item                                                # Add matching file to result dictionary
 
-    #=== Recurse into subdirectories (if depth allows)
-    if depth is None or _current_depth < depth:
-        for item in sorted(base_path.iterdir(), key=lambda p: p.name):
+    # === Recurse Into Subdirectories (If Depth Allows) ========================
+    if depth is None or _current_depth < depth:                                  # None = unlimited depth; otherwise stop at target depth
+        for item in sorted(base_path.iterdir(), key=lambda p: p.name):              # Sort for deterministic traversal order
             if item.is_dir():
                 child = collect_file_paths(
                     base_path=item,
@@ -297,7 +304,7 @@ def collect_file_paths(
                     depth=depth,
                     _current_depth=_current_depth + 1,
                 )
-                if child:                       # Only include non-empty branches
+                if child:                                                           # Only include non-empty branches
                     result[item.name] = child
 
     return result
@@ -349,20 +356,20 @@ def read_files(
 
     for key, value in paths_dict.items():
 
-        #== Nested dict → recurse
+        # === Nested Dict: Recurse =============================================
         if isinstance(value, dict):
-            child = read_files(value, reader_fn, reader_kwargs, verbose)
-            if child:
+            child = read_files(value, reader_fn, reader_kwargs, verbose)            # Recurse into nested dictionary
+            if child:                                                               # Only keep non-empty branches
                 result[key] = child
 
-        #== Leaf value → apply reader
+        # === Leaf Path: Apply Reader ==========================================
         else:
-            if reader_fn is None:
+            if reader_fn is None:                                                   # Passthrough mode when no reader is supplied
                 result[key] = value
             else:
                 try:
                     df = reader_fn(value, **reader_kwargs)
-                    if df is not None:
+                    if df is not None:                                              # Skip leaves where the reader returned nothing
                         result[key] = df
                 except Exception as e:
                     if verbose:

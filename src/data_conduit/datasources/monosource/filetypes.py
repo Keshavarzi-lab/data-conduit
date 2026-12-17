@@ -40,9 +40,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from data_conduit.datasources.monosource.monosource_core import MonoSource, _build_data_arrays
 from data_conduit.core.io import collect_dfs, read_csv, read_json, split_jsonl, split_yaml
-from data_conduit.core.utils import starts_with
+from data_conduit.core.utils import _flatten_nested_dict, starts_with
+from data_conduit.datasources.monosource.monosource_core import MonoSource, _build_data_arrays
 
 ################################################################################
 
@@ -67,6 +67,11 @@ def _read_path(path: str | Path, **kwargs) -> Path:
         The input path converted to a Path object.
     '''
     return Path(path)
+
+
+def _device_selector(device_type: str | None) -> dict:
+    '''Build a level-0 selector matching the configured device prefix.'''
+    return {} if device_type is None else {'l0_selector': starts_with(device_type)}
 
 
 ################################################################################
@@ -223,6 +228,7 @@ class FileTypeData(MonoSource):
         self.verbose = verbose
 
         # Build dfs_dict if not provided
+        flatten_collected = flatten and dfs_dict is None
         if dfs_dict is None and experiment_directory_path is not None:
             readers, mapped_reader_kwargs, self._split_fn = self._resolve_readers(
                 file_type, reader_kwargs
@@ -236,7 +242,7 @@ class FileTypeData(MonoSource):
                 readers=readers,
                 reader_kwargs=mapped_reader_kwargs,
                 keep_empty=keep_empty,
-                flatten=flatten,
+                flatten=False,
                 separator=separator,
                 verbose=verbose,
                 **kwargs,
@@ -257,6 +263,10 @@ class FileTypeData(MonoSource):
             monosource_data_arrays=filetype_data_arrays,
             verbose=verbose,
         )
+
+        # Flatten only after hierarchical selection is complete
+        if flatten_collected:
+            self.dfs_dict = _flatten_nested_dict(self.dfs_dict, separator=separator)
 
     #===========================================================================
     # Backward-compatible .df property
@@ -313,6 +323,8 @@ class FileTypeData(MonoSource):
 
         extension, reader_fn, split_fn = cls._FILETYPE_MAP[file_type]
         readers = {extension: reader_fn}
+        if file_type == 'json' and not reader_kwargs:                               # Standard JSON files are not line-delimited
+            reader_kwargs = {'lines': False}
         mapped_kwargs = {extension: reader_kwargs} if reader_kwargs else None
         return readers, mapped_kwargs, split_fn
 
@@ -485,7 +497,7 @@ class ExperimentEvents(FileTypeData):
         if rename_columns_dict is None:
             rename_columns_dict = {'Value': 'Event'}
         if filetype_data_arrays is None:
-            filetype_data_arrays = {'events': {'l0_selector': 'ExperimentEvents'}}
+            filetype_data_arrays = {'events': _device_selector(device_type)}
 
         super().__init__(
             experiment_directory_path=experiment_directory_path,
@@ -567,6 +579,8 @@ class RotationData(FileTypeData):
 
         self.angular_unit_conversion = angular_unit_conversion
         self.angular_range = angular_range
+        flatten_collected = kwargs.pop('flatten', False) and kwargs.get('dfs_dict') is None
+        separator = kwargs.get('separator', ':')
 
         super().__init__(
             experiment_directory_path=experiment_directory_path,
@@ -590,6 +604,9 @@ class RotationData(FileTypeData):
                     monosource_data_arrays=self.filetype_data_arrays,
                     verbose=self.verbose,
                 )
+
+        if flatten_collected:
+            self.dfs_dict = _flatten_nested_dict(self.dfs_dict, separator=separator)
 
     def _apply_angular_transforms(self):
         '''
@@ -722,7 +739,7 @@ class VideoData(FileTypeData):
         if rename_columns_dict is None:
             rename_columns_dict = {'Value.ChunkData.FrameID': 'FrameID', 'Value.ChunkData.Timestamp': 'Timestamp'}
         if filetype_data_arrays is None:
-            filetype_data_arrays = {'video': {'l0_selector': 'VideoData'}}
+            filetype_data_arrays = {'video': _device_selector(device_type)}
 
         super().__init__(
             experiment_directory_path=experiment_directory_path,
@@ -802,7 +819,7 @@ class VisualEnvironment(FileTypeData):
                 'index_col': 0,
             }
         if filetype_data_arrays is None:
-            filetype_data_arrays = {'visual_environment': {'l0_selector': 'VisualEnvironment'}}
+            filetype_data_arrays = {'visual_environment': _device_selector(device_type)}
 
         super().__init__(
             experiment_directory_path=experiment_directory_path,
@@ -872,7 +889,7 @@ class RingDebugData(FileTypeData):
                  ):
         '''Initialise RingDebugData with YAML split preset.'''
         if filetype_data_arrays is None:
-            filetype_data_arrays = {'ring_debug': {'l0_selector': 'ring-debug'}}
+            filetype_data_arrays = {'ring_debug': _device_selector(device_type)}
         super().__init__(
             experiment_directory_path=experiment_directory_path,
             device_type=device_type,
@@ -1060,13 +1077,15 @@ class SessionSettings(FileTypeData):
 
         '''
         if filetype_data_arrays is None:
-            filetype_data_arrays = {'session_settings': {'l0_selector': 'SessionSettings'}}
+            filetype_data_arrays = {'session_settings': _device_selector(device_type)}
         self.expected_columns = (
             dict(self.DEFAULT_EXPECTED_COLUMNS)
             if expected_columns is None
             else expected_columns
         )
         self.strict = strict
+        flatten_collected = kwargs.pop('flatten', False) and kwargs.get('dfs_dict') is None
+        separator = kwargs.get('separator', ':')
 
         super().__init__(
             experiment_directory_path=experiment_directory_path,
@@ -1089,6 +1108,9 @@ class SessionSettings(FileTypeData):
                 monosource_data_arrays=self.filetype_data_arrays,
                 verbose=self.verbose,
             )
+
+        if flatten_collected:
+            self.dfs_dict = _flatten_nested_dict(self.dfs_dict, separator=separator)
 
     @staticmethod
     def _reconcile_trial_schemas(d: dict,

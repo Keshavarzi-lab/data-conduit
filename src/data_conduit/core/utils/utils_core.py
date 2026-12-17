@@ -66,7 +66,7 @@ Contents:
 ################################################################################
 
 import warnings
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
@@ -119,9 +119,17 @@ def _flatten_nested_dict(
     for key, value in dfs_dict.items():
         new_key = f'{parent_key}{separator}{key}' if parent_key else str(key)
         if isinstance(value, dict):
-            items.update(_flatten_nested_dict(value, new_key, separator))
+            children = _flatten_nested_dict(value, new_key, separator)
         else:
-            items[new_key] = value
+            children = {new_key: value}
+
+        for child_key, child_value in children.items():
+            if child_key in items:
+                raise ValueError(
+                    f"Duplicate flattened key '{child_key}'. "
+                    f"Check dictionary keys and separator '{separator}'."
+                )
+            items[child_key] = child_value
     return items
 
 #===============================================================================
@@ -183,6 +191,9 @@ def _concat_split_dataframes(
             One DataFrame for the DataFrame/dict cases, otherwise the input as-is.
     '''
 
+    if on_rollback not in ('warn', 'error', 'ignore'):
+        raise ValueError(f"Invalid on_rollback={on_rollback!r}; expected 'warn', 'error', or 'ignore'.")
+
     # Stable time sorting keeps tied event rows in their original order. Camera
     # timestamps must retain acquired order to match pose frames by position.
     if isinstance(df_or_dict, pd.DataFrame):
@@ -193,6 +204,8 @@ def _concat_split_dataframes(
     # first (the recursion also handles any nested dict), then concatenate in that
     # order with NO global time sort.
     if isinstance(df_or_dict, dict):
+        if not df_or_dict:
+            return pd.DataFrame()
         frames = [
             _concat_split_dataframes(value, on_rollback=on_rollback, sort_by_time=sort_by_time)
             for _, value in sorted(df_or_dict.items(), key=lambda kv: kv[0])
@@ -238,7 +251,7 @@ def _get_nested_dict_depth(d: dict) -> int:
 #===============================================================================
 def _apply_level_selectors(
         d: dict,
-        selectors: dict[int, list],
+        selectors: dict[int, Any],
         current_depth: int = 0,
 ) -> dict:
     """Return a filtered copy of `d`, keeping only keys listed in `selectors[depth]` at each depth."""
@@ -250,7 +263,10 @@ def _apply_level_selectors(
             filtered = _apply_level_selectors(value, selectors, current_depth + 1)
             if filtered:
                 result[key] = filtered
-        else:
+        elif not any(
+            level > current_depth and selector is not None
+            for level, selector in selectors.items()
+        ):
             result[key] = value
     return result
 
@@ -320,8 +336,8 @@ def _matches_selector(
     if selector is None:
         return True
     
-    if callable(selector):         
-        return selector(key)
+    if callable(selector):
+        return bool(selector(key))
     if isinstance(selector, (list, tuple, set, frozenset)):
         return key in selector
     if isinstance(selector, str):
@@ -338,17 +354,17 @@ def _matches_selector(
 #===============================================================================
 def _parse_selectors(
         kwargs: dict
-) -> dict[int, any]:
+) -> dict[int, Any]:
     '''
     Validate and parse level selector kwargs into a dictionary mapping depth levels to their corresponding selector values.
 
     Parameters
     ----------
     kwargs : dict
-        Keyword arguments from collect_dfs. Must follow the pattern 'level_{n}_selector' where n is a non-negative integer.
+        Keyword arguments from collect_dfs. Must follow the pattern 'l{n}_selector' where n is a non-negative integer.
     Returns
     -------
-    dict[int, any]
+    dict[int, Any]
         Mapping of {depth_level: selector_value} for each provided level selector.
         E.g. {'l0_selector': ['folder1', 'folder2'], 'l1_selector': lambda x: x.startswith('data_')} -> {0: ['folder1', 'folder2'], 1: lambda x: x.startswith('data_')}
    
@@ -429,11 +445,11 @@ def _attempt_read(item,
                   verbose
                   ):
     '''Attempt to read file with matching reader. Returns DataFrame, Path, or None if no reader matches or read fails.'''
-    if item.suffix not in readers:
+    if not readers or item.suffix not in readers:
         return item
     
     reader_func = readers[item.suffix]
-    extra = reader_kwargs.get(item.suffix, {})
+    extra = (reader_kwargs or {}).get(item.suffix, {})
     try:
         return reader_func(item, **extra)
     except Exception as e:
@@ -464,8 +480,8 @@ def _walk_dirtree(
     for item in sorted(path.iterdir(), key = lambda p: p.name):            # Sort items to enforce consistent order
 
         if item.is_dir():
-            if depth in level_selectors and not _matches_selector(key = item.name, selector = level_selectors[depth]):
-                    continue
+            if not _passes_selector(item.name, depth, level_selectors):
+                continue
             
             sub_result = _walk_dirtree(
                 path = item,
@@ -503,17 +519,6 @@ def _walk_dirtree(
 
 
 
-#=============================================================================== 
-
-
-    
-
 #===============================================================================
-# 10| 
-#===============================================================================
-
-
-
-#=============================================================================== 
 
 ################################################################################

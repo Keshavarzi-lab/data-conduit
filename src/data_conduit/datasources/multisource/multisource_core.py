@@ -25,13 +25,14 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-from data_conduit.datasources.monosource.monosource_core import _obtain_dfs_dict
 from data_conduit.core.timestamps import collect_timestamps_nested
+from data_conduit.core.utils import _flatten_nested_dict
 from data_conduit.core.virtualarrays import (
     construct_data_array,
     construct_lookup_array,
     update_data_array,
 )
+from data_conduit.datasources.monosource.monosource_core import _obtain_dfs_dict
 
 ################################################################################
 
@@ -62,16 +63,20 @@ def _infer_virtual_coord_names(
     list[str]
         Inferred virtual coordinate names.
     '''
+
+    # === 1| Guard Empty Keys and Inspect First Virtual Map Entry ==============
     if not data_keys:
-        return []
+        return []                                                                   # Return empty list if no data keys are provided. This prevents further processing on empty input.
 
     first_key = data_keys[0]
     first_vmap = virtual_maps[first_key]
-    first_entry = next(iter(first_vmap.values()))
+    first_entry = next(iter(first_vmap.values()))                                   # Sample one entry to read its coordinate keys
 
+    # === 2| Extract Coordinate Names (Dict Format Only) =======================
     if dict_of == 'dicts':
         return list(first_entry.keys())
 
+    # Positional tuples carry no field names, so callers must specify them explicitly.
     raise ValueError(
         'Cannot infer virtual_coord_names from tuples format. '
         'Please provide virtual_coord_names explicitly.'
@@ -137,6 +142,8 @@ def construct_data_outputs(
     tuple[xr.DataArray, xr.DataArray, dict]
         data_array, lookup_array, lookup_virtual_coords.
     '''
+
+    # === 1| Validate Data Key and Collect Shared Timestamps ===================    
     if data_key not in virtual_maps:
         raise KeyError(
             f"data_key '{data_key}' not in virtual_maps. "
@@ -149,12 +156,13 @@ def construct_data_outputs(
         print(f"--- construct_data_outputs: data_key='{data_key}' ---")
         print('Step 1: Collecting timestamps...')
 
-    timestamps = collect_timestamps_nested(
+    timestamps = collect_timestamps_nested(                                         # Build sorted union of timestamps across dfs_dict
         dfs_dict=dfs_dict,
         return_type='list',
         verbose=verbose,
     )
 
+    # === 2| Construct Base DataArray ==========================================
     data_array_name = data_array_names.get(data_key, f'{data_key}_data')
 
     if verbose:
@@ -172,6 +180,7 @@ def construct_data_outputs(
         da_attrs=data_array_attrs,
     )
 
+    # === 3| Construct Companion Lookup Array ==================================
     lookup_array_name = lookup_array_names.get(data_key, f'{data_key}_lookup')
 
     if verbose:
@@ -187,6 +196,7 @@ def construct_data_outputs(
         lookup_attrs=lookup_array_attrs,
     )
 
+    # === 4| Populate DataArray From dfs_dict ==================================
     if verbose:
         print('Step 4: Updating DataArray with values from dfs_dict...')
 
@@ -195,7 +205,7 @@ def construct_data_outputs(
         virtual_map=virtual_map,
         dict_of=dict_of,
         dfs_dict=dfs_dict,
-        fill_value=fill_value if fill_value is not None else np.nan,
+        fill_value=fill_value if fill_value is not None else np.nan,                # Default missing entries to NaN
         verbose=verbose,
     )
 
@@ -264,6 +274,8 @@ def construct_all(
     tuple[dict[str, xr.DataArray], dict[str, xr.DataArray], dict[str, dict]]
         data_arrays, lookup_arrays, lookup_virtual_coords.
     '''
+
+    # === 1| Initialise Per-Key Output Containers ==============================    
     if verbose:
         print(f'Constructing outputs for data_keys: {data_keys}')
 
@@ -271,6 +283,7 @@ def construct_all(
     lookup_arrays: dict[str, xr.DataArray] = {}
     lookup_virtual_coords: dict[str, dict] = {}
 
+    # === 2| Build DataArray and Lookup Outputs for Each Data Key ==============
     for data_key in data_keys:
         if verbose:
             print(f"\n{'=' * 60}")
@@ -329,7 +342,8 @@ class MultiSource:
     keep_empty : bool
         If True, preserve empty subdirectories as empty dicts.
     flatten : bool
-        If True, flatten the output dict from collect_dfs.
+        If True, flatten the collected dfs_dict after building data_arrays
+        and lookup_arrays. Ignored if dfs_dict is provided directly.
     separator : str
         Separator used when flatten=True.
     virtual_maps : dict or None
@@ -400,8 +414,9 @@ class MultiSource:
         **kwargs,
     ):
         '''Initialise MultiSource and build outputs when virtual_maps are provided.'''
-        super(MultiSource, self).__init__()  # noqa
+        super(MultiSource, self).__init__()  
 
+        # === 1| Store Configuration Attributes ================================
         self.verbose = verbose
         self.virtual_maps = virtual_maps or {}
         self.global_coord_name = global_coord_name
@@ -414,18 +429,23 @@ class MultiSource:
         self.test_values = test_values
         self.fill_value = fill_value
 
+
+        # === 2| Obtain Nested dfs_dict ========================================
+        # Keep dfs_dict nested during virtual mapping; flatten is deferred below.
         self.dfs_dict = _obtain_dfs_dict(
             dfs_dict=dfs_dict,
             experiment_directory_path=experiment_directory_path,
             readers=readers,
             reader_kwargs=reader_kwargs,
             keep_empty=keep_empty,
-            flatten=flatten,
+            flatten=False,
             separator=separator,
             verbose=verbose,
             **kwargs,
         )
 
+
+        # === 3| Resolve Data Keys and Handle Empty Virtual Maps ===============
         if data_keys is not None:
             self.data_keys = data_keys
         else:
@@ -435,9 +455,13 @@ class MultiSource:
         self.lookup_arrays: dict[str, xr.DataArray] = {}
         self.lookup_virtual_coords: dict[str, dict] = {}
 
-        if not self.virtual_maps:
+        if not self.virtual_maps:                                                   # No virtual maps to build; optionally flatten and exit early
+            if flatten and dfs_dict is None:
+                self.dfs_dict = _flatten_nested_dict(self.dfs_dict, separator=separator)
             return
 
+
+        # === 4| Infer Virtual Coord Names and Build All Outputs ===============
         if self.virtual_coord_names is None:
             self.virtual_coord_names = _infer_virtual_coord_names(
                 data_keys=self.data_keys,
@@ -464,8 +488,15 @@ class MultiSource:
             fill_value=self.fill_value,
             verbose=self.verbose,
         )
+
+        # === 5| Attach Lookup Array Refs and Optionally Flatten dfs_dict ======
+                
         # Attach lookup arrays onto data arrays so the .ulookup accessor
         # can reuse them without rebuilding.
         for data_key in self.data_keys:
             if data_key in self.data_arrays and data_key in self.lookup_arrays:
                 self.data_arrays[data_key].attrs['_lookup_array_ref'] = self.lookup_arrays[data_key]
+
+        # Flatten only after virtual mapping and array construction are complete
+        if flatten and dfs_dict is None:
+            self.dfs_dict = _flatten_nested_dict(self.dfs_dict, separator=separator)

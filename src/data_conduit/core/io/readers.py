@@ -40,6 +40,7 @@ Contents:
 ################################################################################
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
@@ -61,7 +62,7 @@ import yaml
 # 1| Registry
 #===============================================================================
 
-_READERS: dict[str, callable] = {}
+_READERS: dict[str, Callable] = {}
 
 #===============================================================================
 
@@ -73,7 +74,7 @@ _READERS: dict[str, callable] = {}
 
 def add_reader(
         name: str,
-        reader_fn: callable,
+        reader_fn: Callable,
 ) -> None:
     '''
     Add a new reader function to the registry with a specified name.
@@ -108,7 +109,7 @@ def add_reader(
 # 3| Get Reader from Registry
 #===============================================================================
 
-def get_reader(name: str) -> callable:
+def get_reader(name: str) -> Callable:
     '''
     Retrieve a reader function from the registry by name.
     
@@ -363,6 +364,6 @@ def split_yaml(path: str | Path,
 
 #===============================================================================
 
-#
+
 
 ################################################################################
